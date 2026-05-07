@@ -1,0 +1,420 @@
+{
+  "name": "Lead Qualifier",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Lead Qualifier\n\nLinear flow:\n1. Receive webhook POST\n2. Setup + validate fields\n3. Optional SerpAPI enrichment (skip if no key)\n4. Build qualifying payload\n5. LLM: qualify lead (Claude or DeepSeek)\n6. Parse qualifying JSON + build draft payload\n7. LLM: draft reply email\n8. Build sheet row\n9. Append to Google Sheets\n10. Respond to webhook\n\nErrors in LLM steps are caught in Code nodes and fall back to tier=needs_review.",
+        "height": 220,
+        "width": 380,
+        "color": 4
+      },
+      "id": "73fc06a5-fa04-43ab-9c02-b910c2a01d7c",
+      "name": "Sticky Note: Overview1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        800,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## CONFIGURATION NODE\nExpand this node to set:\n- `serpapi_key`: paste your SerpAPI key or leave empty to skip enrichment\n- `llm_provider`: 'claude' or 'deepseek'\n- `llm_url`: change if switching providers\n- `llm_model`: change model name to match provider",
+        "height": 140,
+        "width": 340,
+        "color": 6
+      },
+      "id": "8903e97f-fd09-4d63-a777-0bd542142147",
+      "name": "Sticky Note: Config1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1696,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## CREDENTIALS REQUIRED\n\n**LLM (Claude):**\nCreate a Header Auth credential named 'Claude API'\nHeader: x-api-key = your Anthropic key\n\n**LLM (DeepSeek alternative):**\nCreate a Header Auth credential named 'DeepSeek API'\nHeader: Authorization = Bearer your-key\n\n**Google Sheets:**\nCreate a Google API (Service Account) credential",
+        "width": 340,
+        "color": 3
+      },
+      "id": "23c405a7-1f2d-4edb-b2fe-c9e577a17fe5",
+      "name": "Sticky Note: Credentials1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2320,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-qualifier",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "4311824b-050a-4980-ae5f-2f106c9d1ed6",
+      "name": "Lead Webhook1",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        720,
+        1024
+      ],
+      "webhookId": "lead-qualifier",
+      "notes": "Receives POST requests. Expected fields: name, email, phone, project_type, location, budget_range, message, source. Production URL: http://localhost:5678/webhook/lead-qualifier (activate workflow first). Test URL: http://localhost:5678/webhook-test/lead-qualifier (workflow must be open in editor)."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NODE 2: SETUP AND VALIDATE\n// Extracts lead fields from the webhook body.\n// Sets LLM and enrichment configuration.\n// Change llm_provider, llm_url, llm_model, and serpapi_key here.\n// ============================================================\n\n// PROVIDER CONFIGURATION\n// To switch to DeepSeek:\n//   llm_provider: 'deepseek'\n//   llm_url: 'https://api.deepseek.com/v1/chat/completions'\n//   llm_model: 'deepseek-chat'\n//   Also update the credential in the two HTTP Request nodes (LLM: Qualify Lead and LLM: Draft Reply)\nconst LLM_PROVIDER = 'claude';\nconst LLM_URL = 'https://api.anthropic.com/v1/messages';\nconst LLM_MODEL = 'claude-sonnet-4-5';\n\n// ENRICHMENT CONFIGURATION\n// Paste your SerpAPI key here to enable enrichment, or leave empty to skip.\nconst SERPAPI_KEY = '';\n\n// Extract webhook body -- n8n wraps POST body in $json.body\nconst raw = $json.body || $json;\n\nconst lead = {\n  name: (raw.name || '').toString().trim(),\n  email: (raw.email || '').toString().trim().toLowerCase(),\n  phone: (raw.phone || '').toString().trim(),\n  project_type: (raw.project_type || '').toString().trim(),\n  location: (raw.location || '').toString().trim(),\n  budget_range: (raw.budget_range || '').toString().trim(),\n  message: (raw.message || '').toString().trim(),\n  source: (raw.source || 'unknown').toString().trim()\n};\n\n// Basic spam check: reject if name and message are both very short or garbled\nconst isLikelySpam = lead.name.length < 2 || lead.message.length < 5;\n\nreturn [{\n  json: {\n    llm_provider: LLM_PROVIDER,\n    llm_url: LLM_URL,\n    llm_model: LLM_MODEL,\n    serpapi_key: SERPAPI_KEY,\n    lead: lead,\n    is_likely_spam: isLikelySpam,\n    received_at: new Date().toISOString()\n  }\n}];\n"
+      },
+      "id": "5ec182c2-0174-4d5c-97cf-6a4e39b5d839",
+      "name": "Code: Setup1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        944,
+        1024
+      ],
+      "notes": "CONFIGURATION LIVES HERE. Edit llm_provider, llm_url, llm_model, and SERPAPI_KEY at the top of this node to switch providers or enable enrichment."
+    },
+    {
+      "parameters": {
+        "url": "https://serpapi.com/search",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.lead.name + ' ' + $json.lead.location + ' [YOUR_BUSINESS_TYPE]' }}"
+            },
+            {
+              "name": "api_key",
+              "value": "={{ $json.serpapi_key }}"
+            },
+            {
+              "name": "num",
+              "value": "3"
+            },
+            {
+              "name": "engine",
+              "value": "google"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "9460a3d5-e29a-43bd-bf67-4caadb26e2f8",
+      "name": "Enrich: SerpAPI Lookup1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1168,
+        1024
+      ],
+      "continueOnFail": true,
+      "notes": "Optional step. If SERPAPI_KEY is empty or the request fails, continueOnFail passes an error item to the next node. The following Code node handles both the success and error cases. No changes needed here."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NODE 4: BUILD QUALIFYING PAYLOAD\n// Combines lead data with enrichment results (if any).\n// Embeds the qualifying system prompt.\n// Builds the full LLM request body for Claude or DeepSeek.\n// ============================================================\n\n// Get original config and lead data from the Setup node\nconst setup = $('Code: Setup1').first().json;\nconst lead = setup.lead;\n\n// Check if enrichment succeeded or failed\nconst enrichInput = $input.first().json;\nlet enrichmentText = '';\n\nif (!enrichInput.error && enrichInput.organic_results && enrichInput.organic_results.length > 0) {\n  const results = enrichInput.organic_results.slice(0, 3);\n  enrichmentText = results\n    .map(r => `${r.title || ''}: ${r.snippet || ''}`)\n    .join('\\n');\n}\n\n// ============================================================\n// QUALIFYING SYSTEM PROMPT\n// Customise this prompt for your business.\n// Replace all [PLACEHOLDER] values with your specifics.\n// ============================================================\nconst QUALIFYING_SYSTEM_PROMPT = `You are a lead qualifier for [YOUR_BUSINESS_NAME] — [brief description of your business, location, and specialisation].\n\nAnalyse the following enquiry and return a JSON object matching this exact schema. Return strict JSON only -- no preamble, no commentary, no markdown code blocks.\n\n{\n  \"tier\": \"high\" | \"mid\" | \"low\",\n  \"project_type\": string,\n  \"location\": string,\n  \"urgency\": \"immediate\" | \"planning\" | \"exploring\",\n  \"budget_signal\": string,\n  \"qualifying_notes\": string,\n  \"recommended_response_tone\": string,\n  \"red_flags\": array of strings\n}\n\nQUALIFYING CRITERIA\n\nTier HIGH: [Describe your ideal high-value lead. Include project type, geography, budget threshold, decision-maker signals, and timeline.]\n\nTier MID: [Describe a solid but uncertain lead. What project types qualify? What makes them worth a follow-up conversation?]\n\nTier LOW: [Describe leads that are a poor fit. Include scope too small, wrong geography, wrong intent (price shopping, referral seekers, etc.).]\n\nRED FLAGS -- surface in red_flags array when present:\n- [Add red flag signals specific to your industry, e.g. price-shopping language, speculative work requests, out-of-scope project sizes]\n- Contact form spam or gibberish\n- Colleague or peer outreach rather than a client enquiry\n\nFIELD NOTES\n- project_type: summarise concisely\n- location: extract from message, default to Not specified if absent\n- budget_signal: describe what signals (or absence) suggest about budget\n- qualifying_notes: 2-4 sentences explaining the tier decision\n- recommended_response_tone: one of warm and direct, curious and professional, polite and brief, redirect to referral`;\n\n// Build lead context string\nconst leadContext = `Lead submission:\\nName: ${lead.name}\\nEmail: ${lead.email}\\nPhone: ${lead.phone || 'Not provided'}\\nProject Type: ${lead.project_type || 'Not specified'}\\nLocation: ${lead.location || 'Not specified'}\\nBudget Range: ${lead.budget_range || 'Not provided'}\\nMessage: ${lead.message}\\nSource: ${lead.source}${enrichmentText ? '\\n\\nBackground research on this person:\\n' + enrichmentText : ''}`;\n\n// Build request body based on provider\nlet qualifyRequestBody;\nif (setup.llm_provider === 'deepseek') {\n  qualifyRequestBody = {\n    model: setup.llm_model,\n    messages: [\n      { role: 'system', content: QUALIFYING_SYSTEM_PROMPT },\n      { role: 'user', content: leadContext }\n    ],\n    temperature: 0.2\n  };\n} else {\n  // Claude (default)\n  qualifyRequestBody = {\n    model: setup.llm_model,\n    max_tokens: 1024,\n    system: QUALIFYING_SYSTEM_PROMPT,\n    messages: [{ role: 'user', content: leadContext }]\n  };\n}\n\nreturn [{\n  json: {\n    ...setup,\n    enrichment_text: enrichmentText,\n    lead_context: leadContext,\n    qualify_request_body: qualifyRequestBody\n  }\n}];\n"
+      },
+      "id": "ac228988-298d-4d31-a809-a926f4492fc9",
+      "name": "Code: Build Qualifying Payload1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1392,
+        1024
+      ],
+      "notes": "Reads from the Setup node (not the SerpAPI node) to get lead data, so enrichment failure does not break the flow. The qualifying system prompt is embedded here. Customise the QUALIFYING_SYSTEM_PROMPT constant for your business."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.llm_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.qualify_request_body }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "4450e845-d428-46fa-bd84-f0ebfa024271",
+      "name": "LLM: Qualify Lead1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1600,
+        1024
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_LLM_CREDENTIAL_ID",
+          "name": "Claude API"
+        }
+      },
+      "continueOnFail": true,
+      "notes": "Sends qualifying request to LLM. Default: Claude. To switch to DeepSeek: (1) change the credential to 'DeepSeek API', (2) remove the anthropic-version header, (3) update the URL and model in the Setup node. The anthropic-version header is ignored by DeepSeek but does not cause errors."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NODE 6: PARSE QUALIFYING RESPONSE + BUILD DRAFT PAYLOAD\n// Parses the LLM JSON response.\n// Falls back to tier=needs_review if parsing fails.\n// Skips draft LLM call for low tier and spam -- saves API credits.\n// ============================================================\n\nconst setup = $('Code: Setup1').first().json;\nconst buildData = $('Code: Build Qualifying Payload1').first().json;\nconst lead = setup.lead;\nconst llmResponse = $input.first().json;\n\nlet qualifyingResult;\nlet parseSucceeded = false;\nlet parseError = '';\n\n// Handle network or HTTP error from continueOnFail\nif (llmResponse.error) {\n  parseError = 'LLM request failed: ' + (llmResponse.error.message || JSON.stringify(llmResponse.error));\n} else {\n  try {\n    // Extract text from provider response\n    let rawText = '';\n    if (llmResponse.content && llmResponse.content[0] && llmResponse.content[0].text) {\n      // Claude format\n      rawText = llmResponse.content[0].text;\n    } else if (llmResponse.choices && llmResponse.choices[0] && llmResponse.choices[0].message) {\n      // DeepSeek / OpenAI format\n      rawText = llmResponse.choices[0].message.content;\n    } else {\n      throw new Error('Unrecognised LLM response structure: ' + JSON.stringify(llmResponse).slice(0, 200));\n    }\n\n    // Strip markdown code fences if the LLM added them despite instructions\n    rawText = rawText.replace(/^```json\\s*/i, '').replace(/^```\\s*/i, '').replace(/\\s*```$/i, '').trim();\n\n    const parsed = JSON.parse(rawText);\n\n    // Validate required fields\n    const required = ['tier', 'project_type', 'location', 'urgency', 'budget_signal', 'qualifying_notes', 'recommended_response_tone', 'red_flags'];\n    for (const field of required) {\n      if (parsed[field] === undefined) {\n        throw new Error('Missing required field: ' + field);\n      }\n    }\n\n    qualifyingResult = parsed;\n    parseSucceeded = true;\n\n  } catch (err) {\n    parseError = err.message;\n  }\n}\n\n// Fallback qualifying result if parsing failed\nif (!parseSucceeded) {\n  qualifyingResult = {\n    tier: 'needs_review',\n    project_type: lead.project_type || 'unknown',\n    location: lead.location || 'unknown',\n    urgency: 'unknown',\n    budget_signal: 'unknown',\n    qualifying_notes: 'Automatic qualifying failed. Manual review required. Error: ' + parseError,\n    recommended_response_tone: 'neutral',\n    red_flags: ['qualifying_failed']\n  };\n}\n\n// Skip draft LLM call for low tier and spam -- no API credit spent\nconst skipDraft = qualifyingResult.tier === 'low' || setup.is_likely_spam === true;\n\nif (skipDraft) {\n  return [{\n    json: {\n      ...setup,\n      enrichment_text: buildData.enrichment_text,\n      qualifying_result: qualifyingResult,\n      qualifying_parse_succeeded: parseSucceeded,\n      qualifying_parse_error: parseError,\n      skip_draft: true,\n      draft_request_body: null\n    }\n  }];\n}\n\n// ============================================================\n// RESPONSE DRAFT SYSTEM PROMPT\n// Customise this prompt for your voice and business rules.\n// Replace all [PLACEHOLDER] values with your specifics.\n// ============================================================\nconst RESPONSE_SYSTEM_PROMPT = `You are drafting a reply email on behalf of [YOUR_NAME], [YOUR_CREDENTIALS] based in [YOUR_CITY]. You are writing in the first person as [YOUR_FIRST_NAME].\n\nTONE AND VOICE:\n- [Describe your preferred tone, e.g. Professional, warm, considered, and selective]\n- Never use we -- write exclusively in first person singular (I, my, me)\n- Never quote or mention specific fees, hourly rates, or percentage figures\n- Never use em-dashes\n- Write in clear plain English with no technical jargon unless quoting the client\n- Do not use bullet points in the email body\n- Sign off as: [YOUR_NAME], [YOUR_TITLE].\n- Do not include a subject line -- start directly with the greeting\n\nRESPONSE RULES BY TIER:\n\nHIGH TIER: Warm acknowledgement of the project. Reference one specific detail from their enquiry. Offer a [X]-minute discovery call. Propose two specific time slots in the next 7 days (use general day references like Tuesday morning or Thursday afternoon). Ask one focused clarifying question about scope.\n\nMID TIER: Acknowledge the enquiry warmly. Reference their project type specifically. Ask 2 to 3 clarifying questions covering budget range, timeline, and key project details. Offer to continue the conversation if answers suggest a good fit. Do not commit to a call or meeting yet.\n\nLOW TIER: Polite and brief acknowledgement. Be honest but kind -- frame it as the practice not being the right fit rather than a rejection of the person. Where possible, suggest they seek a practitioner through [RELEVANT_PROFESSIONAL_DIRECTORY]. Do not offer a call or further discussion.`;\n\n// Build draft request body\nconst draftUserMessage = `Lead details:\\nName: ${lead.name}\\nEmail: ${lead.email}\\nProject Type: ${lead.project_type || 'Not specified'}\\nLocation: ${lead.location || 'Not specified'}\\nBudget Range: ${lead.budget_range || 'Not provided'}\\nMessage: ${lead.message}\\n\\nQualifying result:\\nTier: ${qualifyingResult.tier}\\nUrgency: ${qualifyingResult.urgency}\\nBudget Signal: ${qualifyingResult.budget_signal}\\nNotes: ${qualifyingResult.qualifying_notes}\\nRecommended Tone: ${qualifyingResult.recommended_response_tone}\\nRed Flags: ${(qualifyingResult.red_flags || []).join(', ') || 'None'}\\n\\nWrite the reply email now.`;\n\nlet draftRequestBody;\nif (setup.llm_provider === 'deepseek') {\n  draftRequestBody = {\n    model: setup.llm_model,\n    messages: [\n      { role: 'system', content: RESPONSE_SYSTEM_PROMPT },\n      { role: 'user', content: draftUserMessage }\n    ],\n    temperature: 0.7\n  };\n} else {\n  // Claude (default)\n  draftRequestBody = {\n    model: setup.llm_model,\n    max_tokens: 1024,\n    system: RESPONSE_SYSTEM_PROMPT,\n    messages: [{ role: 'user', content: draftUserMessage }]\n  };\n}\n\nreturn [{\n  json: {\n    ...setup,\n    enrichment_text: buildData.enrichment_text,\n    qualifying_result: qualifyingResult,\n    qualifying_parse_succeeded: parseSucceeded,\n    qualifying_parse_error: parseError,\n    skip_draft: false,\n    draft_request_body: draftRequestBody\n  }\n}];\n"
+      },
+      "id": "5fe8c37e-2bc6-42ff-a391-9eb696dc8b39",
+      "name": "Code: Parse Qualifying + Prep Draft1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1824,
+        1024
+      ],
+      "notes": "Handles all qualifying errors gracefully. If the LLM returned bad JSON or the request failed, qualifying_result is set to tier=needs_review and the flow continues. The response draft system prompt is also embedded here. Customise RESPONSE_SYSTEM_PROMPT for your voice."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.llm_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.draft_request_body }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "03a10a2c-693a-4283-a4f7-f85b7ffe478f",
+      "name": "LLM: Draft Reply1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2048,
+        1024
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_LLM_CREDENTIAL_ID",
+          "name": "Claude API"
+        }
+      },
+      "continueOnFail": true,
+      "notes": "Generates the draft email reply. Uses same credential and URL as the qualifying node. When switching providers, update both LLM nodes together."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NODE 8: BUILD SHEET ROW\n// Assembles all captured data into a flat row for Google Sheets.\n// If skip_draft is true (low tier / spam), no LLM draft was generated.\n// ============================================================\n\nconst setup = $('Code: Setup1').first().json;\nconst parseData = $('Code: Parse Qualifying + Prep Draft1').first().json;\nconst lead = setup.lead;\nconst qualifying = parseData.qualifying_result;\nconst draftResponse = $input.first().json;\n\nlet draftReply = '';\n\nif (parseData.skip_draft) {\n  // Low tier or spam -- draft skipped intentionally to save API credits\n  draftReply = '[Draft skipped: low tier or spam. No reply needed.]';\n} else if (draftResponse.error) {\n  draftReply = '[Draft generation failed. Manual reply required.] Error: ' + (draftResponse.error.message || JSON.stringify(draftResponse.error));\n} else {\n  try {\n    if (draftResponse.content && draftResponse.content[0] && draftResponse.content[0].text) {\n      // Claude format\n      draftReply = draftResponse.content[0].text.trim();\n    } else if (draftResponse.choices && draftResponse.choices[0] && draftResponse.choices[0].message) {\n      // DeepSeek / OpenAI format\n      draftReply = draftResponse.choices[0].message.content.trim();\n    } else {\n      draftReply = '[Draft extraction failed. Raw: ' + JSON.stringify(draftResponse).slice(0, 300) + ']';\n    }\n  } catch (err) {\n    draftReply = '[Draft extraction error: ' + err.message + ']';\n  }\n}\n\n// Format red_flags as comma-separated string for Sheets\nconst redFlagsStr = Array.isArray(qualifying.red_flags)\n  ? qualifying.red_flags.join(', ')\n  : (qualifying.red_flags || '');\n\n// Build the sheet row in column order matching your Google Sheet headers\nconst sheetRow = {\n  timestamp: setup.received_at,\n  lead_name: lead.name,\n  lead_email: lead.email,\n  lead_phone: lead.phone,\n  project_type: lead.project_type,\n  location: lead.location,\n  budget_range: lead.budget_range,\n  original_message: lead.message,\n  source: lead.source,\n  tier: qualifying.tier,\n  urgency: qualifying.urgency,\n  budget_signal: qualifying.budget_signal,\n  qualifying_notes: qualifying.qualifying_notes,\n  red_flags: redFlagsStr,\n  draft_reply: draftReply,\n  status: 'pending_review',\n  reviewer_decision: '',\n  sent_at: '',\n  notes: ''\n};\n\nreturn [{ json: sheetRow }];\n"
+      },
+      "id": "1a09d54c-5e52-46dc-b98d-fe45481a8cca",
+      "name": "Code: Build Sheet Row1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2272,
+        1024
+      ],
+      "notes": "Assembles the flat row for Google Sheets. Column order must match your sheet headers in Row 1. If the draft LLM call failed, a placeholder message is written to the draft_reply column so the lead is never lost."
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_YOUR_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "1ed5a5a4-dd17-42fa-984b-c950190c9cad",
+      "name": "Google Sheets: Append Lead1",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2480,
+        1024
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "YOUR_GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      },
+      "notes": "Appends one row per lead. Replace REPLACE_WITH_YOUR_SHEET_ID with the ID from your Google Sheet URL (the long string between /d/ and /edit). The sheet tab must be named 'Leads' exactly. Column headers in Row 1 must match the fields in the Build Sheet Row node."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, message: 'Lead received and processed', lead_name: $('Code: Setup1').first().json.lead.name, tier: $('Code: Parse Qualifying + Prep Draft1').first().json.qualifying_result.tier }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "17897858-e29f-451a-b600-8e338393bd97",
+      "name": "Respond to Webhook1",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2704,
+        1024
+      ],
+      "notes": "Returns a 200 JSON response to the originating form submission. The response includes the tier so you can optionally use it for form-side branching (e.g. show a different thank-you message for high-tier leads)."
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Lead Webhook1": {
+      "main": [
+        [
+          {
+            "node": "Code: Setup1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Setup1": {
+      "main": [
+        [
+          {
+            "node": "Enrich: SerpAPI Lookup1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich: SerpAPI Lookup1": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Qualifying Payload1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Qualifying Payload1": {
+      "main": [
+        [
+          {
+            "node": "LLM: Qualify Lead1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM: Qualify Lead1": {
+      "main": [
+        [
+          {
+            "node": "Code: Parse Qualifying + Prep Draft1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Parse Qualifying + Prep Draft1": {
+      "main": [
+        [
+          {
+            "node": "LLM: Draft Reply1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM: Draft Reply1": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Sheet Row1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Sheet Row1": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets: Append Lead1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets: Append Lead1": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "874b2494-f544-4194-9280-580ac85da527",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
